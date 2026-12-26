@@ -9,7 +9,7 @@ enum class MaskCategory(val label: String) {
     ADDRESS("地址/收件"),
     ORDER_ID("订单/证件"),
     AVATAR("头像/人脸"),
-    MANUAL("手动补码")
+    MANUAL("手动贴纸")
 }
 
 enum class MaskStyle(val label: String) {
@@ -23,5 +23,6 @@ data class MaskRegion(
     val rect: Rect,
     val category: MaskCategory,
     val matchedText: String = "",
-    val enabled: Boolean = true
+    val enabled: Boolean = true,
+    val stickerSeed: Int = (0..999).random()
 )
