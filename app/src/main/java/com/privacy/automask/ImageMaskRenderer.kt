@@ -18,13 +18,10 @@ import kotlin.math.min
 
 object ImageMaskRenderer {
 
-    private val avatarStickers = listOf("🐱", "🐶", "🐰", "🐼", "🐻", "🦊", "🌸", "✨", "🙈", "🍓")
-    private val pastelColors = listOf(
-        Color.parseColor("#FFE4EC"),
-        Color.parseColor("#E6F4FF"),
-        Color.parseColor("#FFF4D6"),
-        Color.parseColor("#EAF8E6"),
-        Color.parseColor("#F1E8FF")
+    // 只保留可爱动物头像，无任何多余符号和外框
+    private val animalStickers = listOf(
+        "🐱", "🐶", "🐰", "🐼", "🐻", "🦊", "🐨",
+        "🐯", "🐷", "🐹", "🐸", "🐥", "🦁"
     )
 
     fun render(
@@ -35,19 +32,19 @@ object ImageMaskRenderer {
         val out = source.copy(Bitmap.Config.ARGB_8888, true)
         val canvas = Canvas(out)
 
-        regions.filter { it.enabled }.forEachIndexed { idx, region ->
+        regions.filter { it.enabled }.forEach { region ->
             val r = Rect(
                 region.rect.left.coerceIn(0, out.width),
                 region.rect.top.coerceIn(0, out.height),
                 region.rect.right.coerceIn(0, out.width),
                 region.rect.bottom.coerceIn(0, out.height)
             )
-            if (r.width() <= 2 || r.height() <= 2) return@forEachIndexed
+            if (r.width() <= 2 || r.height() <= 2) return@forEach
 
             when (style) {
                 MaskStyle.MOSAIC -> drawMosaic(source, canvas, r)
                 MaskStyle.BLUR -> drawSoftBlur(source, canvas, r)
-                MaskStyle.STICKER -> drawCuteSticker(canvas, r, region.category, idx)
+                MaskStyle.STICKER -> drawCuteAnimalSticker(canvas, r, region.stickerSeed)
             }
         }
         return out
@@ -91,58 +88,64 @@ object ImageMaskRenderer {
         crop.recycle()
     }
 
-    private fun drawCuteSticker(
+    /**
+     * 纯可爱动物贴纸：完全无背景底块、无外框！
+     * 方形/圆形区域画 1 个大动物头像；长条区域用紧密排列的小动物脸盖严实。
+     */
+    private fun drawCuteAnimalSticker(
         canvas: Canvas,
         r: Rect,
-        category: MaskCategory,
-        index: Int
+        seed: Int
     ) {
         val rf = RectF(r)
-        val radius = min(rf.width(), rf.height()) * 0.3f
-
-        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = pastelColors[index % pastelColors.size]
-        }
-        canvas.drawRoundRect(rf, radius, radius, bgPaint)
-
-        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = max(2f, min(rf.width(), rf.height()) * 0.04f)
-            color = Color.argb(80, 255, 255, 255)
-        }
-        canvas.drawRoundRect(rf, radius, radius, borderPaint)
-
-        val emoji = when (category) {
-            MaskCategory.AVATAR -> avatarStickers[index % avatarStickers.size]
-            MaskCategory.PHONE -> "🔒"
-            MaskCategory.WECHAT -> "🤭"
-            MaskCategory.ADDRESS -> "🏠"
-            MaskCategory.ORDER_ID -> "🛡️"
-            MaskCategory.MANUAL -> "✨"
-        }
-
-        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             textAlign = Paint.Align.CENTER
-            textSize = min(rf.width(), rf.height()) * 0.68f
         }
-        val baseline = rf.centerY() - (textPaint.descent() + textPaint.ascent()) / 2f
 
-        if (rf.width() > rf.height() * 2.2f) {
-            val step = rf.height() * 0.95f
-            val count = max(2, (rf.width() / step).toInt())
-            val spacing = rf.width() / count
-            for (i in 0 until count) {
-                val cx = rf.left + spacing * (i + 0.5f)
-                val decor = if (i % 2 == 0) emoji else "🌸"
-                canvas.drawText(decor, cx, baseline, textPaint)
+        when {
+            rf.width() > rf.height() * 1.45f -> {
+                val iconSize = rf.height() * 1.02f
+                paint.textSize = iconSize
+                val baseline = rf.centerY() - (paint.descent() + paint.ascent()) / 2f
+                val step = iconSize * 0.72f
+                val count = max(2, ((rf.width() - iconSize * 0.35f) / step).toInt() + 1)
+                val startX = rf.left + iconSize * 0.42f
+                val endX = rf.right - iconSize * 0.42f
+                val spacing = if (count > 1) (endX - startX) / (count - 1) else 0f
+
+                for (i in 0 until count) {
+                    val cx = if (count == 1) rf.centerX() else startX + spacing * i
+                    val animal = animalStickers[(seed + i) % animalStickers.size]
+                    canvas.drawText(animal, cx, baseline, paint)
+                }
             }
-        } else {
-            canvas.drawText(emoji, rf.centerX(), baseline, textPaint)
+            rf.height() > rf.width() * 1.45f -> {
+                val iconSize = rf.width() * 1.02f
+                paint.textSize = iconSize
+                val step = iconSize * 0.72f
+                val count = max(2, ((rf.height() - iconSize * 0.35f) / step).toInt() + 1)
+                val startY = rf.top + iconSize * 0.45f
+                val endY = rf.bottom - iconSize * 0.45f
+                val spacing = if (count > 1) (endY - startY) / (count - 1) else 0f
+
+                for (i in 0 until count) {
+                    val cy = if (count == 1) rf.centerY() else startY + spacing * i
+                    val baseline = cy - (paint.descent() + paint.ascent()) / 2f
+                    val animal = animalStickers[(seed + i) % animalStickers.size]
+                    canvas.drawText(animal, rf.centerX(), baseline, paint)
+                }
+            }
+            else -> {
+                paint.textSize = min(rf.width(), rf.height()) * 1.06f
+                val baseline = rf.centerY() - (paint.descent() + paint.ascent()) / 2f
+                val animal = animalStickers[seed % animalStickers.size]
+                canvas.drawText(animal, rf.centerX(), baseline, paint)
+            }
         }
     }
 
     fun saveToGallery(context: Context, bitmap: Bitmap): Boolean {
-        val fileName = "PrivacyMask_${System.currentTimeMillis()}.png"
+        val fileName = "PrivacyMask_v1.1.0_${System.currentTimeMillis()}.png"
         return runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val values = ContentValues().apply {
