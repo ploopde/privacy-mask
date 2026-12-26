@@ -13,6 +13,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -31,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
@@ -42,8 +44,12 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+
+private const val APP_VERSION = "v1.1.0"
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -63,6 +69,12 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private enum class DragMode {
+    NONE, CREATE, MOVE,
+    HANDLE_TL, HANDLE_T, HANDLE_TR, HANDLE_R,
+    HANDLE_BR, HANDLE_B, HANDLE_BL, HANDLE_L
+}
+
 @Composable
 private fun PrivacyMaskApp() {
     val context = LocalContext.current
@@ -72,8 +84,11 @@ private fun PrivacyMaskApp() {
     var regions by remember { mutableStateOf<List<MaskRegion>>(emptyList()) }
     var currentStyle by remember { mutableStateOf(MaskStyle.STICKER) }
     var isDetecting by remember { mutableStateOf(false) }
-    var showGuideBoxes by remember { mutableStateOf(true) }
     var showOriginal by remember { mutableStateOf(false) }
+    var selectedId by remember { mutableStateOf<String?>(null) }
+    var addMode by remember { mutableStateOf(false) }
+
+    val selectedRegion = regions.firstOrNull { it.id == selectedId && it.enabled }
 
     val previewBitmap by remember(sourceBitmap, regions, currentStyle) {
         derivedStateOf {
@@ -95,32 +110,52 @@ private fun PrivacyMaskApp() {
             }
             sourceBitmap = bmp
             regions = emptyList()
+            selectedId = null
+            addMode = false
             showOriginal = false
             val detected = LocalPrivacyDetector.detectAll(bmp)
             regions = detected
             isDetecting = false
-            val msg = if (detected.isEmpty()) "未发现隐私项，可手动拖拽补码" else "已自动识别 ${detected.size} 处隐私"
+            val msg = if (detected.isEmpty()) {
+                "未发现隐私项，点「+ 手动添加贴纸」盖住"
+            } else {
+                "已识别 ${detected.size} 处，点贴纸可挪动/拉大/删除"
+            }
             Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
         }
     }
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(modifier = Modifier.fillMaxSize().systemBarsPadding()) {
-            // 顶部栏
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column {
-                    Text(
-                        "一键打码隐私器",
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFF222222)
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "一键打码隐私器",
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF222222)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Surface(
+                            color = Color(0xFFFFE4EC),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                APP_VERSION,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFFF477E),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
                     Text(
                         "🔒 纯本地离线 · 零联网权限",
                         fontSize = 12.sp,
@@ -142,7 +177,6 @@ private fun PrivacyMaskApp() {
                 }
             }
 
-            // 中间预览编辑区
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -164,20 +198,65 @@ private fun PrivacyMaskApp() {
                         imgWidth = bmp.width,
                         imgHeight = bmp.height,
                         regions = regions,
-                        showGuideBoxes = showGuideBoxes,
-                        onToggleRegion = { id ->
+                        selectedId = if (showOriginal) null else selectedId,
+                        addMode = addMode,
+                        onSelectRegion = { id ->
+                            selectedId = id
+                        },
+                        onUpdateRegionRect = { id, newRect ->
                             regions = regions.map {
-                                if (it.id == id) it.copy(enabled = !it.enabled) else it
+                                if (it.id == id) it.copy(rect = newRect) else it
                             }
                         },
                         onAddManualRegion = { rect ->
-                            regions = regions + MaskRegion(
+                            val newItem = MaskRegion(
                                 rect = rect,
                                 category = MaskCategory.MANUAL,
                                 matchedText = "手动"
                             )
+                            regions = regions + newItem
+                            selectedId = newItem.id
+                            addMode = false
+                            showOriginal = false
                         }
                     )
+
+                    when {
+                        addMode -> {
+                            Surface(
+                                color = Color(0xFFFF477E),
+                                shape = RoundedCornerShape(20.dp),
+                                shadowElevation = 4.dp,
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 10.dp)
+                            ) {
+                                Text(
+                                    "👆 在照片上按住拖动，松手就盖上贴纸",
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+                        selectedRegion != null && !showOriginal -> {
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.72f),
+                                shape = RoundedCornerShape(20.dp),
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 10.dp)
+                            ) {
+                                Text(
+                                    "拖圆点自由拉大/缩小 · 按住贴纸挪位置",
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
                 }
 
                 if (isDetecting) {
@@ -201,15 +280,75 @@ private fun PrivacyMaskApp() {
                 }
             }
 
-            // 底部控制面板
             if (sourceBitmap != null) {
+                val bmp = sourceBitmap!!
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // 样式切换
+                    if (selectedRegion != null && !showOriginal) {
+                        Surface(
+                            color = Color(0xFFFFF0F5),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, Color(0xFFFFC1D4)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (currentStyle == MaskStyle.STICKER) {
+                                    TextButton(onClick = {
+                                        regions = regions.map {
+                                            if (it.id == selectedRegion.id) {
+                                                it.copy(stickerSeed = it.stickerSeed + 1)
+                                            } else it
+                                        }
+                                    }) {
+                                        Icon(Icons.Rounded.Pets, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(3.dp))
+                                        Text("换动物", fontSize = 13.sp)
+                                    }
+                                }
+
+                                TextButton(onClick = {
+                                    regions = regions.map {
+                                        if (it.id == selectedRegion.id) {
+                                            it.copy(rect = expandRectByRatio(it.rect, 0.16f, bmp.width, bmp.height))
+                                        } else it
+                                    }
+                                }) {
+                                    Icon(Icons.Rounded.ZoomIn, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(3.dp))
+                                    Text("放大", fontSize = 13.sp)
+                                }
+
+                                TextButton(
+                                    onClick = {
+                                        regions = regions.filterNot { it.id == selectedRegion.id }
+                                        selectedId = null
+                                    },
+                                    colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFD93025))
+                                ) {
+                                    Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(3.dp))
+                                    Text("删除", fontSize = 13.sp)
+                                }
+
+                                TextButton(onClick = { selectedId = null }) {
+                                    Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(3.dp))
+                                    Text("完成", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -225,95 +364,129 @@ private fun PrivacyMaskApp() {
                         }
                     }
 
-                    // 类别快速开关
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Button(
+                            onClick = {
+                                addMode = !addMode
+                                if (addMode) {
+                                    selectedId = null
+                                    showOriginal = false
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (addMode) Color(0xFF6C63FF) else Color(0xFFFFE4EC),
+                                contentColor = if (addMode) Color.White else Color(0xFFD62B66)
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.weight(1.3f)
+                        ) {
+                            Icon(
+                                if (addMode) Icons.Rounded.Close else Icons.Rounded.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                if (addMode) "取消框选" else "手动添加贴纸",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = { showOriginal = !showOriginal },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier.weight(0.75f)
+                        ) {
+                            Text(if (showOriginal) "看效果" else "看原图", fontSize = 12.sp)
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                val last = regions.lastOrNull()
+                                if (last != null) {
+                                    if (selectedId == last.id) selectedId = null
+                                    regions = regions.dropLast(1)
+                                }
+                            },
+                            enabled = regions.isNotEmpty(),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier.weight(0.7f)
+                        ) {
+                            Icon(Icons.Rounded.Undo, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(2.dp))
+                            Text("撤销", fontSize = 12.sp)
+                        }
+                    }
+
                     val detectedCategories = regions.map { it.category }.distinct()
                     if (detectedCategories.isNotEmpty()) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
+                            Text("快捷显隐：", fontSize = 11.sp, color = Color.Gray)
                             detectedCategories.forEach { cat ->
                                 val items = regions.filter { it.category == cat }
-                                val allEnabled = items.any { it.enabled }
+                                val anyEnabled = items.any { it.enabled }
                                 AssistChip(
                                     onClick = {
-                                        val next = !allEnabled
+                                        val next = !anyEnabled
+                                        if (!next && selectedRegion?.category == cat) {
+                                            selectedId = null
+                                        }
                                         regions = regions.map {
                                             if (it.category == cat) it.copy(enabled = next) else it
                                         }
                                     },
                                     label = {
-                                        Text("${cat.label}(${items.size})", fontSize = 12.sp)
+                                        Text(
+                                            "${cat.label}(${items.size})",
+                                            fontSize = 12.sp,
+                                            color = if (anyEnabled) Color(0xFF222222) else Color.Gray
+                                        )
                                     },
                                     colors = AssistChipDefaults.assistChipColors(
-                                        containerColor = if (allEnabled) Color(0xFFFFE4EC) else Color.White
+                                        containerColor = if (anyEnabled) Color(0xFFFFE4EC) else Color(0xFFF3F3F3)
                                     )
                                 )
                             }
                         }
                     }
 
-                    // 提示与工具按钮
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            "点击框可开关 · 拖拽可手动补码",
-                            fontSize = 11.sp,
-                            color = Color.Gray
-                        )
-                        Row {
-                            TextButton(onClick = { showGuideBoxes = !showGuideBoxes }) {
-                                Text(if (showGuideBoxes) "隐藏虚框" else "显示虚框", fontSize = 12.sp)
-                            }
-                            TextButton(onClick = { showOriginal = !showOriginal }) {
-                                Text(if (showOriginal) "看效果" else "看原图", fontSize = 12.sp)
-                            }
-                        }
-                    }
-
-                    // 操作按钮行
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = {
-                                regions = regions.dropLast(1)
-                            },
-                            enabled = regions.isNotEmpty(),
-                            modifier = Modifier.weight(0.35f)
-                        ) {
-                            Icon(Icons.Rounded.Undo, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("撤销")
-                        }
-
-                        Button(
-                            onClick = {
-                                val out = previewBitmap ?: return@Button
-                                scope.launch {
-                                    val ok = withContext(Dispatchers.IO) {
-                                        ImageMaskRenderer.saveToGallery(context, out)
-                                    }
-                                    Toast.makeText(
-                                        context,
-                                        if (ok) "已保存到相册 Pictures/PrivacyMask" else "保存失败，请检查权限",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
+                    Button(
+                        onClick = {
+                            selectedId = null
+                            addMode = false
+                            val out = previewBitmap ?: return@Button
+                            scope.launch {
+                                val ok = withContext(Dispatchers.IO) {
+                                    ImageMaskRenderer.saveToGallery(context, out)
                                 }
-                            },
-                            modifier = Modifier.weight(0.65f),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("一键保存高清图", fontWeight = FontWeight.Bold)
-                        }
+                                Toast.makeText(
+                                    context,
+                                    if (ok) "已保存到相册 Pictures/PrivacyMask" else "保存失败，请检查权限",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(vertical = 13.dp)
+                    ) {
+                        Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("一键保存高清图", fontSize = 15.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -364,8 +537,10 @@ private fun InteractiveMaskCanvas(
     imgWidth: Int,
     imgHeight: Int,
     regions: List<MaskRegion>,
-    showGuideBoxes: Boolean,
-    onToggleRegion: (String) -> Unit,
+    selectedId: String?,
+    addMode: Boolean,
+    onSelectRegion: (String?) -> Unit,
+    onUpdateRegionRect: (String, Rect) -> Unit,
     onAddManualRegion: (Rect) -> Unit
 ) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -377,13 +552,49 @@ private fun InteractiveMaskCanvas(
         val offsetX = (boxW - drawW) / 2f
         val offsetY = (boxH - drawH) / 2f
 
-        var dragStart by remember { mutableStateOf<Offset?>(null) }
-        var dragEnd by remember { mutableStateOf<Offset?>(null) }
+        val curRegions by rememberUpdatedState(regions)
+        val curSelectedId by rememberUpdatedState(selectedId)
+        val curAddMode by rememberUpdatedState(addMode)
+        val curScale by rememberUpdatedState(scale)
+        val curOffsetX by rememberUpdatedState(offsetX)
+        val curOffsetY by rememberUpdatedState(offsetY)
+        val curImgW by rememberUpdatedState(imgWidth)
+        val curImgH by rememberUpdatedState(imgHeight)
+        val curOnSelect by rememberUpdatedState(onSelectRegion)
+        val curOnUpdate by rememberUpdatedState(onUpdateRegionRect)
+        val curOnAdd by rememberUpdatedState(onAddManualRegion)
 
-        fun viewToBitmap(p: Offset): Pair<Int, Int> {
-            val bx = ((p.x - offsetX) / scale).toInt().coerceIn(0, imgWidth)
-            val by = ((p.y - offsetY) / scale).toInt().coerceIn(0, imgHeight)
-            return bx to by
+        var dragMode by remember { mutableStateOf(DragMode.NONE) }
+        var dragStartView by remember { mutableStateOf<Offset?>(null) }
+        var dragCurrentView by remember { mutableStateOf<Offset?>(null) }
+        var dragTargetId by remember { mutableStateOf<String?>(null) }
+        var dragInitialRect by remember { mutableStateOf<Rect?>(null) }
+
+        fun viewToBmpX(vx: Float): Int = ((vx - curOffsetX) / curScale).toInt().coerceIn(0, curImgW)
+        fun viewToBmpY(vy: Float): Int = ((vy - curOffsetY) / curScale).toInt().coerceIn(0, curImgH)
+
+        fun detectHandle(pos: Offset, rect: Rect): DragMode {
+            val l = curOffsetX + rect.left * curScale
+            val t = curOffsetY + rect.top * curScale
+            val r = curOffsetX + rect.right * curScale
+            val b = curOffsetY + rect.bottom * curScale
+            val cx = (l + r) / 2f
+            val cy = (t + b) / 2f
+            val hitR = 46f
+
+            fun near(x: Float, y: Float) = hypot(pos.x - x, pos.y - y) <= hitR
+
+            return when {
+                near(l, t) -> DragMode.HANDLE_TL
+                near(r, t) -> DragMode.HANDLE_TR
+                near(r, b) -> DragMode.HANDLE_BR
+                near(l, b) -> DragMode.HANDLE_BL
+                near(cx, t) -> DragMode.HANDLE_T
+                near(r, cy) -> DragMode.HANDLE_R
+                near(cx, b) -> DragMode.HANDLE_B
+                near(l, cy) -> DragMode.HANDLE_L
+                else -> DragMode.NONE
+            }
         }
 
         Image(
@@ -396,76 +607,220 @@ private fun InteractiveMaskCanvas(
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(regions, scale, offsetX, offsetY) {
+                .pointerInput(Unit) {
                     detectTapGestures { tap ->
-                        val (bx, by) = viewToBitmap(tap)
-                        val hit = regions.lastOrNull { it.rect.contains(bx, by) }
-                        if (hit != null) onToggleRegion(hit.id)
+                        if (curAddMode) return@detectTapGestures
+                        val bx = viewToBmpX(tap.x)
+                        val by = viewToBmpY(tap.y)
+                        val hit = curRegions.lastOrNull { it.enabled && it.rect.contains(bx, by) }
+                        curOnSelect(hit?.id)
                     }
                 }
-                .pointerInput(scale, offsetX, offsetY) {
+                .pointerInput(Unit) {
                     detectDragGestures(
                         onDragStart = { start ->
-                            dragStart = start
-                            dragEnd = start
-                        },
-                        onDrag = { change, _ ->
-                            dragEnd = change.position
-                        },
-                        onDragEnd = {
-                            val s = dragStart
-                            val e = dragEnd
-                            if (s != null && e != null) {
-                                val (x1, y1) = viewToBitmap(s)
-                                val (x2, y2) = viewToBitmap(e)
-                                val r = Rect(min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2))
-                                if (r.width() > 24 && r.height() > 16) {
-                                    onAddManualRegion(r)
+                            dragStartView = start
+                            dragCurrentView = start
+
+                            if (curAddMode) {
+                                dragMode = DragMode.CREATE
+                                dragTargetId = null
+                                dragInitialRect = null
+                                return@detectDragGestures
+                            }
+
+                            val sel = curRegions.firstOrNull { it.id == curSelectedId && it.enabled }
+                            if (sel != null) {
+                                val handle = detectHandle(start, sel.rect)
+                                if (handle != DragMode.NONE) {
+                                    dragMode = handle
+                                    dragTargetId = sel.id
+                                    dragInitialRect = Rect(sel.rect)
+                                    return@detectDragGestures
                                 }
                             }
-                            dragStart = null
-                            dragEnd = null
+
+                            val bx = viewToBmpX(start.x)
+                            val by = viewToBmpY(start.y)
+                            val hit = curRegions.lastOrNull { it.enabled && it.rect.contains(bx, by) }
+                            if (hit != null) {
+                                curOnSelect(hit.id)
+                                dragMode = DragMode.MOVE
+                                dragTargetId = hit.id
+                                dragInitialRect = Rect(hit.rect)
+                            } else {
+                                dragMode = DragMode.CREATE
+                                dragTargetId = null
+                                dragInitialRect = null
+                            }
+                        },
+                        onDrag = { change, _ ->
+                            change.consume()
+                            val cur = change.position
+                            dragCurrentView = cur
+                            val start = dragStartView ?: return@detectDragGestures
+                            val targetId = dragTargetId
+                            val initR = dragInitialRect
+
+                            if (dragMode != DragMode.CREATE && targetId != null && initR != null) {
+                                val dx = ((cur.x - start.x) / curScale).toInt()
+                                val dy = ((cur.y - start.y) / curScale).toInt()
+                                val minS = min(48, min(curImgW, curImgH))
+
+                                val updated = when (dragMode) {
+                                    DragMode.MOVE -> {
+                                        val w = initR.width()
+                                        val h = initR.height()
+                                        val nl = (initR.left + dx).coerceIn(0, max(0, curImgW - w))
+                                        val nt = (initR.top + dy).coerceIn(0, max(0, curImgH - h))
+                                        Rect(nl, nt, nl + w, nt + h)
+                                    }
+                                    DragMode.HANDLE_TL -> Rect(
+                                        (initR.left + dx).coerceIn(0, initR.right - minS),
+                                        (initR.top + dy).coerceIn(0, initR.bottom - minS),
+                                        initR.right,
+                                        initR.bottom
+                                    )
+                                    DragMode.HANDLE_T -> Rect(
+                                        initR.left,
+                                        (initR.top + dy).coerceIn(0, initR.bottom - minS),
+                                        initR.right,
+                                        initR.bottom
+                                    )
+                                    DragMode.HANDLE_TR -> Rect(
+                                        initR.left,
+                                        (initR.top + dy).coerceIn(0, initR.bottom - minS),
+                                        (initR.right + dx).coerceIn(initR.left + minS, curImgW),
+                                        initR.bottom
+                                    )
+                                    DragMode.HANDLE_R -> Rect(
+                                        initR.left,
+                                        initR.top,
+                                        (initR.right + dx).coerceIn(initR.left + minS, curImgW),
+                                        initR.bottom
+                                    )
+                                    DragMode.HANDLE_BR -> Rect(
+                                        initR.left,
+                                        initR.top,
+                                        (initR.right + dx).coerceIn(initR.left + minS, curImgW),
+                                        (initR.bottom + dy).coerceIn(initR.top + minS, curImgH)
+                                    )
+                                    DragMode.HANDLE_B -> Rect(
+                                        initR.left,
+                                        initR.top,
+                                        initR.right,
+                                        (initR.bottom + dy).coerceIn(initR.top + minS, curImgH)
+                                    )
+                                    DragMode.HANDLE_BL -> Rect(
+                                        (initR.left + dx).coerceIn(0, initR.right - minS),
+                                        initR.top,
+                                        initR.right,
+                                        (initR.bottom + dy).coerceIn(initR.top + minS, curImgH)
+                                    )
+                                    DragMode.HANDLE_L -> Rect(
+                                        (initR.left + dx).coerceIn(0, initR.right - minS),
+                                        initR.top,
+                                        initR.right,
+                                        initR.bottom
+                                    )
+                                    else -> initR
+                                }
+                                curOnUpdate(targetId, updated)
+                            }
+                        },
+                        onDragEnd = {
+                            if (dragMode == DragMode.CREATE) {
+                                val s = dragStartView
+                                val e = dragCurrentView
+                                if (s != null && e != null) {
+                                    val x1 = viewToBmpX(s.x)
+                                    val y1 = viewToBmpY(s.y)
+                                    val x2 = viewToBmpX(e.x)
+                                    val y2 = viewToBmpY(e.y)
+                                    val r = Rect(min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2))
+                                    if (r.width() > 30 && r.height() > 24) {
+                                        curOnAdd(r)
+                                    } else {
+                                        curOnSelect(null)
+                                    }
+                                }
+                            }
+                            dragMode = DragMode.NONE
+                            dragStartView = null
+                            dragCurrentView = null
+                            dragTargetId = null
+                            dragInitialRect = null
                         },
                         onDragCancel = {
-                            dragStart = null
-                            dragEnd = null
+                            dragMode = DragMode.NONE
+                            dragStartView = null
+                            dragCurrentView = null
+                            dragTargetId = null
+                            dragInitialRect = null
                         }
                     )
                 }
         ) {
-            if (showGuideBoxes) {
-                regions.forEach { region ->
-                    val left = offsetX + region.rect.left * scale
-                    val top = offsetY + region.rect.top * scale
-                    val w = region.rect.width() * scale
-                    val h = region.rect.height() * scale
-                    drawRect(
-                        color = if (region.enabled) Color(0xFFFF5C8A).copy(alpha = 0.75f)
-                        else Color.Gray.copy(alpha = 0.5f),
-                        topLeft = Offset(left, top),
-                        size = Size(w, h),
-                        style = Stroke(width = if (region.enabled) 2.5f else 2f)
+            val sel = regions.firstOrNull { it.id == selectedId && it.enabled }
+            if (sel != null) {
+                val l = offsetX + sel.rect.left * scale
+                val t = offsetY + sel.rect.top * scale
+                val r = offsetX + sel.rect.right * scale
+                val b = offsetY + sel.rect.bottom * scale
+                val cx = (l + r) / 2f
+                val cy = (t + b) / 2f
+
+                drawRect(
+                    color = Color(0xFFFF477E),
+                    topLeft = Offset(l, t),
+                    size = Size(r - l, b - t),
+                    style = Stroke(
+                        width = 3.5f,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
                     )
+                )
+
+                val handles = listOf(
+                    Offset(l, t), Offset(cx, t), Offset(r, t),
+                    Offset(r, cy), Offset(r, b), Offset(cx, b),
+                    Offset(l, b), Offset(l, cy)
+                )
+                handles.forEach { pt ->
+                    drawCircle(color = Color.White, radius = 15f, center = pt)
+                    drawCircle(color = Color(0xFFFF477E), radius = 11f, center = pt)
                 }
             }
 
-            val s = dragStart
-            val e = dragEnd
-            if (s != null && e != null) {
-                drawRect(
-                    color = Color(0xFF6C63FF).copy(alpha = 0.25f),
-                    topLeft = Offset(min(s.x, e.x), min(s.y, e.y)),
-                    size = Size(kotlin.math.abs(e.x - s.x), kotlin.math.abs(e.y - s.y))
-                )
-                drawRect(
-                    color = Color(0xFF6C63FF),
-                    topLeft = Offset(min(s.x, e.x), min(s.y, e.y)),
-                    size = Size(kotlin.math.abs(e.x - s.x), kotlin.math.abs(e.y - s.y)),
-                    style = Stroke(width = 3f)
-                )
+            if (dragMode == DragMode.CREATE) {
+                val s = dragStartView
+                val e = dragCurrentView
+                if (s != null && e != null) {
+                    drawRect(
+                        color = Color(0xFF6C63FF).copy(alpha = 0.22f),
+                        topLeft = Offset(min(s.x, e.x), min(s.y, e.y)),
+                        size = Size(abs(e.x - s.x), abs(e.y - s.y))
+                    )
+                    drawRect(
+                        color = Color(0xFF6C63FF),
+                        topLeft = Offset(min(s.x, e.x), min(s.y, e.y)),
+                        size = Size(abs(e.x - s.x), abs(e.y - s.y)),
+                        style = Stroke(width = 3f)
+                    )
+                }
             }
         }
     }
+}
+
+private fun expandRectByRatio(rect: Rect, ratio: Float, imgW: Int, imgH: Int): Rect {
+    val dx = (rect.width() * ratio * 0.5f).toInt().coerceAtLeast(10)
+    val dy = (rect.height() * ratio * 0.5f).toInt().coerceAtLeast(10)
+    return Rect(
+        (rect.left - dx).coerceIn(0, imgW),
+        (rect.top - dy).coerceIn(0, imgH),
+        (rect.right + dx).coerceIn(0, imgW),
+        (rect.bottom + dy).coerceIn(0, imgH)
+    )
 }
 
 private fun loadBitmap(context: android.content.Context, uri: Uri): Bitmap? {
