@@ -12,10 +12,9 @@ android {
         applicationId = "com.privacy.automask"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
 
-        // 只保留主流 64 位架构，缩小 APK 体积
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
@@ -55,7 +54,6 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
 
-    // ML Kit 内置离线模型（无需联网、无需 Google Play 服务）
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
     implementation("com.google.mlkit:face-detection:16.1.7")
 }
