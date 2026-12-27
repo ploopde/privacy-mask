@@ -17,11 +17,14 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -29,6 +32,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -48,8 +52,9 @@ import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
-private const val APP_VERSION = "v1.1.0"
+private const val APP_VERSION = "v1.2.0"
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -87,6 +92,7 @@ private fun PrivacyMaskApp() {
     var showOriginal by remember { mutableStateOf(false) }
     var selectedId by remember { mutableStateOf<String?>(null) }
     var addMode by remember { mutableStateOf(false) }
+    var showStickerPicker by remember { mutableStateOf(false) }
 
     val selectedRegion = regions.firstOrNull { it.id == selectedId && it.enabled }
 
@@ -96,13 +102,14 @@ private fun PrivacyMaskApp() {
         }
     }
 
+    // 选待打码主图
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             isDetecting = true
-            val bmp = withContext(Dispatchers.IO) { loadBitmap(context, uri) }
+            val bmp = withContext(Dispatchers.IO) { loadBitmap(context, uri, maxSide = 2800) }
             if (bmp == null) {
                 Toast.makeText(context, "图片读取失败", Toast.LENGTH_SHORT).show()
                 isDetecting = false
@@ -113,20 +120,139 @@ private fun PrivacyMaskApp() {
             selectedId = null
             addMode = false
             showOriginal = false
+            showStickerPicker = false
             val detected = LocalPrivacyDetector.detectAll(bmp)
             regions = detected
             isDetecting = false
             val msg = if (detected.isEmpty()) {
                 "未发现隐私项，点「+ 手动添加贴纸」盖住"
             } else {
-                "已识别 ${detected.size} 处，点贴纸可挪动/拉大/删除"
+                "已识别 ${detected.size} 处，点贴纸可换头像/微调大小/删除"
             }
             Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
         }
     }
 
+    // 从相册选一张图当自定义遮挡贴纸
+    val customStickerPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val targetId = selectedId ?: return@rememberLauncherForActivityResult
+        scope.launch {
+            val stickerBmp = withContext(Dispatchers.IO) { loadBitmap(context, uri, maxSide = 512) }
+            if (stickerBmp == null) {
+                Toast.makeText(context, "贴纸图片读取失败", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            regions = regions.map {
+                if (it.id == targetId) it.copy(customStickerBitmap = stickerBmp) else it
+            }
+            showStickerPicker = false
+            Toast.makeText(context, "已换成你的专属图片贴纸！", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    // 弹出「自选头像 / 动物」选择窗口
+    if (showStickerPicker && selectedRegion != null) {
+        val currentIdx = ((selectedRegion.stickerSeed % ANIMAL_STICKERS.size) + ANIMAL_STICKERS.size) % ANIMAL_STICKERS.size
+        AlertDialog(
+            onDismissRequest = { showStickerPicker = false },
+            title = {
+                Text("选择遮挡头像", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("点一个喜欢的动物立刻换上：", fontSize = 12.sp, color = Color.Gray)
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ANIMAL_STICKERS.chunked(4).forEachIndexed { rowIdx, rowItems ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceEvenly
+                            ) {
+                                rowItems.forEachIndexed { colIdx, emoji ->
+                                    val idx = rowIdx * 4 + colIdx
+                                    val isChosen = selectedRegion.customStickerBitmap == null && idx == currentIdx
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(54.dp)
+                                            .clip(CircleShape)
+                                            .background(if (isChosen) Color(0xFFFFE4EC) else Color(0xFFF6F4F8))
+                                            .border(
+                                                width = if (isChosen) 2.dp else 1.dp,
+                                                color = if (isChosen) Color(0xFFFF477E) else Color.Transparent,
+                                                shape = CircleShape
+                                            )
+                                            .clickable {
+                                                regions = regions.map {
+                                                    if (it.id == selectedRegion.id) {
+                                                        it.copy(stickerSeed = idx, customStickerBitmap = null)
+                                                    } else it
+                                                }
+                                            }
+                                    ) {
+                                        Text(emoji, fontSize = 28.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider()
+
+                    // 从相册选自己喜欢的图片当贴纸
+                    OutlinedButton(
+                        onClick = {
+                            customStickerPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("从相册选图当贴纸", fontWeight = FontWeight.Bold)
+                    }
+
+                    // 一键把当前头像样式套用到所有头像
+                    TextButton(
+                        onClick = {
+                            val hasAvatar = regions.any { it.category == MaskCategory.AVATAR }
+                            val updatedCount = regions.count {
+                                if (hasAvatar) it.category == MaskCategory.AVATAR else true
+                            }
+                            regions = regions.map { r ->
+                                val match = if (hasAvatar) r.category == MaskCategory.AVATAR else true
+                                if (match) {
+                                    r.copy(
+                                        stickerSeed = selectedRegion.stickerSeed,
+                                        customStickerBitmap = selectedRegion.customStickerBitmap
+                                    )
+                                } else r
+                            }
+                            showStickerPicker = false
+                            Toast.makeText(context, "已统一应用到 $updatedCount 处头像", Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("全部头像都换成它", color = Color(0xFF6C63FF), fontWeight = FontWeight.Bold)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { showStickerPicker = false }) {
+                    Text("确定")
+                }
+            }
+        )
+    }
+
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(modifier = Modifier.fillMaxSize().systemBarsPadding()) {
+            // 顶部标题栏
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -177,6 +303,7 @@ private fun PrivacyMaskApp() {
                 }
             }
 
+            // 中间图片编辑区
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -200,9 +327,7 @@ private fun PrivacyMaskApp() {
                         regions = regions,
                         selectedId = if (showOriginal) null else selectedId,
                         addMode = addMode,
-                        onSelectRegion = { id ->
-                            selectedId = id
-                        },
+                        onSelectRegion = { id -> selectedId = id },
                         onUpdateRegionRect = { id, newRect ->
                             regions = regions.map {
                                 if (it.id == id) it.copy(rect = newRect) else it
@@ -249,7 +374,7 @@ private fun PrivacyMaskApp() {
                                     .padding(top = 10.dp)
                             ) {
                                 Text(
-                                    "拖圆点自由拉大/缩小 · 按住贴纸挪位置",
+                                    "拖圆点拉大/缩小 · 按住贴纸挪位置",
                                     color = Color.White,
                                     fontSize = 12.sp,
                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
@@ -280,6 +405,7 @@ private fun PrivacyMaskApp() {
                 }
             }
 
+            // 底部操作区
             if (sourceBitmap != null) {
                 val bmp = sourceBitmap!!
                 Column(
@@ -288,6 +414,7 @@ private fun PrivacyMaskApp() {
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    // 选中贴纸后的专属工具条 + 贴合大小微调滑块
                     if (selectedRegion != null && !showOriginal) {
                         Surface(
                             color = Color(0xFFFFF0F5),
@@ -295,60 +422,87 @@ private fun PrivacyMaskApp() {
                             border = BorderStroke(1.dp, Color(0xFFFFC1D4)),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.SpaceEvenly,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                if (currentStyle == MaskStyle.STICKER) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceEvenly,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (currentStyle == MaskStyle.STICKER) {
+                                        TextButton(onClick = { showStickerPicker = true }) {
+                                            Icon(Icons.Rounded.Pets, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(3.dp))
+                                            Text("换头像", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+
                                     TextButton(onClick = {
                                         regions = regions.map {
                                             if (it.id == selectedRegion.id) {
-                                                it.copy(stickerSeed = it.stickerSeed + 1)
+                                                it.copy(rect = expandRectByRatio(it.rect, 0.16f, bmp.width, bmp.height))
                                             } else it
                                         }
                                     }) {
-                                        Icon(Icons.Rounded.Pets, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Icon(Icons.Rounded.ZoomIn, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(3.dp))
-                                        Text("换动物", fontSize = 13.sp)
+                                        Text("放大框", fontSize = 13.sp)
+                                    }
+
+                                    TextButton(
+                                        onClick = {
+                                            regions = regions.filterNot { it.id == selectedRegion.id }
+                                            selectedId = null
+                                        },
+                                        colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFD93025))
+                                    ) {
+                                        Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(3.dp))
+                                        Text("删除", fontSize = 13.sp)
+                                    }
+
+                                    TextButton(onClick = { selectedId = null }) {
+                                        Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(3.dp))
+                                        Text("完成", fontSize = 13.sp, fontWeight = FontWeight.Bold)
                                     }
                                 }
 
-                                TextButton(onClick = {
-                                    regions = regions.map {
-                                        if (it.id == selectedRegion.id) {
-                                            it.copy(rect = expandRectByRatio(it.rect, 0.16f, bmp.width, bmp.height))
-                                        } else it
+                                // 仅在可爱贴纸模式下显示「贴纸大小微调」滑块
+                                if (currentStyle == MaskStyle.STICKER) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("贴纸大小", fontSize = 12.sp, color = Color(0xFF555555))
+                                        Spacer(Modifier.width(8.dp))
+                                        Slider(
+                                            value = selectedRegion.stickerScale,
+                                            onValueChange = { newScale ->
+                                                regions = regions.map {
+                                                    if (it.id == selectedRegion.id) {
+                                                        it.copy(stickerScale = newScale)
+                                                    } else it
+                                                }
+                                            },
+                                            valueRange = 0.70f..1.45f,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            "${(selectedRegion.stickerScale * 100).roundToInt()}%",
+                                            fontSize = 12.sp,
+                                            color = Color(0xFFFF477E),
+                                            fontWeight = FontWeight.Bold
+                                        )
                                     }
-                                }) {
-                                    Icon(Icons.Rounded.ZoomIn, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(3.dp))
-                                    Text("放大", fontSize = 13.sp)
-                                }
-
-                                TextButton(
-                                    onClick = {
-                                        regions = regions.filterNot { it.id == selectedRegion.id }
-                                        selectedId = null
-                                    },
-                                    colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFD93025))
-                                ) {
-                                    Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(3.dp))
-                                    Text("删除", fontSize = 13.sp)
-                                }
-
-                                TextButton(onClick = { selectedId = null }) {
-                                    Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(3.dp))
-                                    Text("完成", fontSize = 13.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
                     }
 
+                    // 样式切换
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -364,6 +518,7 @@ private fun PrivacyMaskApp() {
                         }
                     }
 
+                    // 「+ 手动添加贴纸」+「看原图」+「撤销」
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -426,6 +581,7 @@ private fun PrivacyMaskApp() {
                         }
                     }
 
+                    // 类别快捷显隐
                     val detectedCategories = regions.map { it.category }.distinct()
                     if (detectedCategories.isNotEmpty()) {
                         Row(
@@ -464,6 +620,7 @@ private fun PrivacyMaskApp() {
                         }
                     }
 
+                    // 一键保存
                     Button(
                         onClick = {
                             selectedId = null
@@ -823,7 +980,7 @@ private fun expandRectByRatio(rect: Rect, ratio: Float, imgW: Int, imgH: Int): R
     )
 }
 
-private fun loadBitmap(context: android.content.Context, uri: Uri): Bitmap? {
+private fun loadBitmap(context: android.content.Context, uri: Uri, maxSide: Int = 2800): Bitmap? {
     return runCatching {
         val raw = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val source = ImageDecoder.createSource(context.contentResolver, uri)
@@ -837,7 +994,6 @@ private fun loadBitmap(context: android.content.Context, uri: Uri): Bitmap? {
             }
         } ?: return null
 
-        val maxSide = 2800
         if (max(raw.width, raw.height) <= maxSide) return raw
         val ratio = maxSide.toFloat() / max(raw.width, raw.height)
         Bitmap.createScaledBitmap(raw, (raw.width * ratio).toInt(), (raw.height * ratio).toInt(), true)
